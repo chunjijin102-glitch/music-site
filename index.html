@@ -178,6 +178,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
   transition:background .2s;
 }
 .mode-btn:hover{background:rgba(255,255,255,.15)}
+.mode-btn.on{color:var(--cyan);border-color:rgba(34,211,238,.5);background:rgba(34,211,238,.12)}
 .volume{display:flex;align-items:center;gap:8px;flex:1 1 150px;max-width:210px;min-width:130px}
 .volume svg{width:18px;height:18px;fill:var(--muted);flex:0 0 auto}
 .volume input{flex:1 1 auto;min-width:0}
@@ -338,6 +339,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
         <button class="icon-btn" id="btnFav" type="button" aria-label="收藏当前曲目">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
         </button>
+        <button class="mode-btn" id="btnSleep" type="button" aria-label="定时关闭播放">定时关闭</button>
         <div class="volume">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
           <input type="range" id="volume" min="0" max="100" value="70" aria-label="音量">
@@ -387,7 +389,11 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
       </article>
       <article class="about-card">
         <h3>一切留在本机</h3>
-        <p>上传的音频只在当前浏览器里播放，不会发送到网络；收藏与音量也只保存在本机。上传的曲目在刷新页面后需要重新选择文件。</p>
+        <p>上传的音频只在当前浏览器里播放，不会发送到网络；收藏、音量、播放模式和上次听的曲子都只保存在本机。上传的曲目在刷新页面后需要重新选择文件。</p>
+      </article>
+      <article class="about-card">
+        <h3>键盘快捷键</h3>
+        <p>空格：播放 / 暂停；← / →：快退 / 快进 5 秒；↑ / ↓：调节音量；F：收藏当前曲目；M：切换播放模式。手机上直接用按钮操作即可。</p>
       </article>
     </div>
   </section>
@@ -833,6 +839,7 @@ async function playSong(i){
   ensureAudio();
   if(ctx.state === 'suspended'){ try{ await ctx.resume(); }catch(e){} }
   state.index = Math.max(0, Math.min(SONGS.length - 1, i));
+  savePref('music-station-last', SONGS[state.index].id);
   state.pos = 0;
   state.playing = true;
   startEngine(0);
@@ -859,6 +866,7 @@ function skip(dir){
 function cycleMode(){
   var i = MODE_ORDER.indexOf(state.mode);
   state.mode = MODE_ORDER[(i + 1) % MODE_ORDER.length];
+  savePref('music-station-mode', state.mode);
   syncPlayerUI();
 }
 
@@ -868,6 +876,103 @@ function toggleFav(id){
   try{ localStorage.setItem('music-station-favs', JSON.stringify(state.favs)); }catch(e){}
   renderLibrary();
   syncPlayerUI();
+}
+
+/* SECTION: extras */
+var SLEEP_STEPS = [0, 15, 30, 60];
+var sleepMin = 0, sleepUntil = 0, sleepTimer = null;
+
+function savePref(key, val){
+  try{ localStorage.setItem(key, val); }catch(e){}
+}
+
+function syncSleepBtn(){
+  if(!el.btnSleep) return;
+  if(sleepUntil){
+    var left = Math.max(0, Math.ceil((sleepUntil - Date.now()) / 1000));
+    el.btnSleep.textContent = '定时 ' + fmtTime(left);
+    el.btnSleep.classList.add('on');
+  } else {
+    el.btnSleep.textContent = '定时关闭';
+    el.btnSleep.classList.remove('on');
+  }
+}
+
+function checkSleep(){
+  if(!sleepUntil) return;
+  if(sleepUntil - Date.now() <= 0){
+    sleepMin = 0;
+    sleepUntil = 0;
+    if(sleepTimer){ clearInterval(sleepTimer); sleepTimer = null; }
+    if(state.playing){ pauseNow(); }
+    syncSleepBtn();
+    return;
+  }
+  syncSleepBtn();
+}
+
+function cycleSleep(){
+  var i = SLEEP_STEPS.indexOf(sleepMin);
+  sleepMin = SLEEP_STEPS[(i + 1) % SLEEP_STEPS.length];
+  if(sleepTimer){ clearInterval(sleepTimer); sleepTimer = null; }
+  if(sleepMin === 0){
+    sleepUntil = 0;
+  } else {
+    sleepUntil = Date.now() + sleepMin * 60000;
+    sleepTimer = setInterval(checkSleep, 1000);
+  }
+  syncSleepBtn();
+}
+
+function setVolume(v){
+  v = Math.min(1, Math.max(0, v));
+  state.vol = v;
+  el.volume.value = String(Math.round(v * 100));
+  paintRange(el.volume, v);
+  if(master && ctx){ master.gain.setTargetAtTime(v, ctx.currentTime, 0.02); }
+  savePref('music-station-vol', String(v));
+}
+
+function bindKeys(){
+  document.addEventListener('keydown', function(e){
+    var t = e.target;
+    var tag = t && t.tagName;
+    if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    if(e.ctrlKey || e.metaKey || e.altKey) return;
+    if(e.key === ' ' && tag === 'BUTTON') return;
+    switch(e.key){
+      case ' ': e.preventDefault(); togglePlay(); break;
+      case 'ArrowRight': e.preventDefault(); seekTo(currentPos() + 5); break;
+      case 'ArrowLeft': e.preventDefault(); seekTo(currentPos() - 5); break;
+      case 'ArrowUp': e.preventDefault(); setVolume(state.vol + 0.05); break;
+      case 'ArrowDown': e.preventDefault(); setVolume(state.vol - 0.05); break;
+      case 'f': case 'F': toggleFav(SONGS[state.index].id); break;
+      case 'm': case 'M': cycleMode(); break;
+    }
+  });
+}
+
+function syncMediaSession(){
+  if(!('mediaSession' in navigator)) return;
+  var s = SONGS[state.index];
+  try{
+    if(window.MediaMetadata){
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: s.title, artist: s.artist, album: 'LUMO 个人音乐站'
+      });
+    }
+    navigator.mediaSession.playbackState = state.playing ? 'playing' : 'paused';
+  }catch(e){}
+}
+
+function bindMediaSession(){
+  if(!('mediaSession' in navigator)) return;
+  try{
+    navigator.mediaSession.setActionHandler('play', function(){ if(!state.playing){ togglePlay(); } });
+    navigator.mediaSession.setActionHandler('pause', function(){ if(state.playing){ pauseNow(); } });
+    navigator.mediaSession.setActionHandler('previoustrack', function(){ skip(-1); });
+    navigator.mediaSession.setActionHandler('nexttrack', function(){ skip(1); });
+  }catch(e){}
 }
 
 /* SECTION: uploads */
@@ -1012,6 +1117,18 @@ function loadFavs(){
       if(isFinite(n)){ state.vol = Math.min(1, Math.max(0, n)); }
     }
   }catch(e){}
+  try{
+    var m = localStorage.getItem('music-station-mode');
+    if(m && MODE_ORDER.indexOf(m) >= 0){ state.mode = m; }
+  }catch(e){}
+  try{
+    var last = localStorage.getItem('music-station-last');
+    if(last){
+      for(var j = 0; j < SONGS.length; j++){
+        if(SONGS[j].id === last){ state.index = j; break; }
+      }
+    }
+  }catch(e){}
 }
 
 /* SECTION: render library */
@@ -1114,6 +1231,8 @@ function syncPlayerUI(){
   el.btnFavOnly.classList.toggle('active', state.onlyFav);
   document.title = state.playing ? s.title + ' · 正在播放 | 个人音乐站' : '个人音乐站';
   syncCards();
+  syncMediaSession();
+  syncSleepBtn();
 }
 
 function updateProgress(){
@@ -1216,6 +1335,7 @@ function cacheEls(){
     btnPrev: document.getElementById('btnPrev'),
     btnNext: document.getElementById('btnNext'),
     btnMode: document.getElementById('btnMode'),
+    btnSleep: document.getElementById('btnSleep'),
     btnFav: document.getElementById('btnFav'),
     btnFavOnly: document.getElementById('btnFavOnly'),
     volume: document.getElementById('volume'),
@@ -1252,14 +1372,10 @@ function bindEvents(){
     seekTo(v);
   });
 
+  el.btnSleep.addEventListener('click', function(){ cycleSleep(); });
+
   el.volume.addEventListener('input', function(){
-    var v = (parseFloat(el.volume.value) || 0) / 100;
-    state.vol = v;
-    paintRange(el.volume, v);
-    if(master && ctx){
-      master.gain.setTargetAtTime(v, ctx.currentTime, 0.02);
-    }
-    try{ localStorage.setItem('music-station-vol', String(v)); }catch(e){}
+    setVolume((parseFloat(el.volume.value) || 0) / 100);
   });
 
   el.btnFavOnly.addEventListener('click', function(){
@@ -1307,6 +1423,8 @@ function init(){
   buildChips();
   renderLibrary();
   bindEvents();
+  bindKeys();
+  bindMediaSession();
   syncPlayerUI();
   drawViz();
 }
