@@ -415,7 +415,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
       <div class="drop-text">
         <strong>点击选择，或把音频文件拖到这里</strong>
-        <span id="dropHint">支持 MP3 / WAV / FLAC / M4A / OGG 等格式，可多选；文件只在本机浏览器播放，不会上传到网络。</span>
+        <span id="dropHint">支持 MP3 / WAV / FLAC / M4A / OGG 等格式，可多选；这里添加的文件只在本机浏览器临时播放。想让所有设备都能听，请把文件交给站长加入云端曲库。</span>
       </div>
     </div>
     <input type="file" id="fileInput" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac,.aac,.opus,.webm" multiple hidden>
@@ -437,7 +437,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
       </article>
       <article class="about-card">
         <h3>一切留在本机</h3>
-        <p>上传的音频只在当前浏览器里播放，不会发送到网络；收藏、音量、播放模式和上次听的曲子都只保存在本机。上传的曲目在刷新页面后需要重新选择文件。</p>
+        <p>管理员临时上传的音频只在当前浏览器里播放，不会发送到网络，刷新页面后需要重新选择文件；收藏、音量、播放模式和上次听的曲子都只保存在本机。</p>
       </article>
       <article class="about-card">
         <h3>键盘快捷键</h3>
@@ -446,6 +446,10 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
       <article class="about-card">
         <h3>游客与管理员</h3>
         <p>默认是游客模式：可以浏览曲库、听歌、收藏和调节播放。上传与移除音乐文件需要管理员登录后才能操作。口令校验在浏览器本地完成，属于演示级防护，不能替代真正的服务端鉴权。</p>
+      </article>
+      <article class="about-card">
+        <h3>云端曲库</h3>
+        <p>标记为"云端曲目"的音乐存放在网站服务器上，任何设备打开网址都能直接播放，不依赖你本机的文件，关机也不影响。云端曲库由管理员维护更新。</p>
       </article>
     </div>
   </section>
@@ -780,8 +784,8 @@ function startFileEngine(song, pos){
   stopFile();
   releaseSongGain();
   if(audio.timer){ clearInterval(audio.timer); audio.timer = null; }
-  if(!mediaSrc || mediaSrc !== song.file){
-    mediaSrc = song.file;
+  if(!mediaSrc || mediaSrc !== song.url){
+    mediaSrc = song.url;
     mediaEl.src = song.url;
     mediaEl.load();
   }
@@ -1184,7 +1188,7 @@ function probeUploads(){
     probe.addEventListener('loadedmetadata', function(){ finish(true); });
     probe.addEventListener('error', function(){ finish(false); });
     probe.src = s.url;
-    setTimeout(function(){ finish(false); }, 15000);
+    setTimeout(function(){ finish(false); }, s.isCloud ? 30000 : 15000);
   });
 }
 
@@ -1195,7 +1199,7 @@ function removeUpload(idx){
   if(state.index === idx){
     if(state.playing){ pauseNow(); }
     stopFile();
-    if(mediaEl && mediaSrc === s.file){
+    if(mediaEl && mediaSrc === s.url){
       mediaEl.removeAttribute('src');
       try{ mediaEl.load(); }catch(e){}
       mediaSrc = null;
@@ -1217,6 +1221,54 @@ function removeUpload(idx){
   syncPlayerUI();
 }
 
+/* SECTION: cloud */
+function loadCloudTracks(){
+  if(typeof fetch !== 'function') return;
+  fetch('tracks.json', { cache:'no-cache' }).then(function(res){
+    if(!res.ok) throw new Error('no manifest');
+    return res.json();
+  }).then(function(list){
+    if(!Array.isArray(list)) return;
+    var added = 0;
+    list.forEach(function(item, i){
+      if(!item || typeof item.url !== 'string' || !item.url) return;
+      var id = 'cloud-' + (typeof item.id === 'string' && item.id ? item.id : String(i));
+      var dup = SONGS.some(function(s){ return s.id === id; });
+      if(dup) return;
+      var dur = parseFloat(item.duration);
+      SONGS.push({
+        id: id,
+        title: typeof item.title === 'string' && item.title ? item.title : '云端曲目 ' + (i + 1),
+        artist: typeof item.artist === 'string' && item.artist ? item.artist : '云端曲库',
+        genre: '云端曲目',
+        isFile: true,
+        isCloud: true,
+        file: null,
+        url: item.url,
+        duration: isFinite(dur) && dur > 0 ? dur : 0,
+        ready: false,
+        cover: UPLOAD_COVERS[i % UPLOAD_COVERS.length],
+        lyrics: []
+      });
+      added++;
+    });
+    if(added > 0){
+      try{
+        var last = localStorage.getItem('music-station-last');
+        if(last){
+          for(var j = 0; j < SONGS.length; j++){
+            if(SONGS[j].id === last){ state.index = j; break; }
+          }
+        }
+      }catch(e){}
+      buildChips();
+      renderLibrary();
+      syncPlayerUI();
+      probeUploads();
+    }
+  }).catch(function(){ /* 本地打开或清单不存在时静默跳过 */ });
+}
+
 /* SECTION: ui helpers */
 var el = {};
 
@@ -1228,7 +1280,7 @@ function fmtTime(sec){
 }
 
 function lyricAt(song, pos){
-  if(!song.lyrics || song.lyrics.length === 0){ return song.isFile ? '本地音频 · 无歌词' : ''; }
+  if(!song.lyrics || song.lyrics.length === 0){ return song.isFile ? (song.isCloud ? '云端曲目 · 无歌词' : '本地音频 · 无歌词') : ''; }
   var cur = song.lyrics[0][1];
   for(var i = 0; i < song.lyrics.length; i++){
     if(song.lyrics[i][0] <= pos){ cur = song.lyrics[i][1]; } else { break; }
@@ -1281,7 +1333,7 @@ function buildCard(s, idx){
   card.querySelector('.tag').textContent = s.genre;
   card.querySelector('.card-play').addEventListener('click', function(e){ e.stopPropagation(); playSong(idx); });
   card.querySelector('.card-fav').addEventListener('click', function(e){ e.stopPropagation(); toggleFav(s.id); });
-  if(s.isFile && isAdmin){
+  if(s.isFile && !s.isCloud && isAdmin){
     var rm = card.querySelector('.card-remove');
     if(rm){
       rm.hidden = false;
@@ -1312,8 +1364,12 @@ function renderLibrary(){
   } else {
     el.empty.textContent = '没有找到符合条件的曲目，换个关键词或筛选条件试试。';
   }
-  var upCount = SONGS.filter(function(x){ return x.isFile; }).length;
-  el.libCount.textContent = '共 ' + SONGS.length + ' 首曲目' + (upCount > 0 ? '（含 ' + upCount + ' 首本地上传）' : '') + ' · 当前显示 ' + shown + ' 首';
+  var upCount = SONGS.filter(function(x){ return x.isFile && !x.isCloud; }).length;
+  var cloudCount = SONGS.filter(function(x){ return x.isCloud; }).length;
+  var extra = [];
+  if(cloudCount > 0){ extra.push(cloudCount + ' 首云端曲目'); }
+  if(upCount > 0){ extra.push(upCount + ' 首本地上传'); }
+  el.libCount.textContent = '共 ' + SONGS.length + ' 首曲目' + (extra.length ? '（含 ' + extra.join('、') + '）' : '') + ' · 当前显示 ' + shown + ' 首';
 }
 
 function buildChips(){
@@ -1351,7 +1407,7 @@ function syncPlayerUI(){
   var s = SONGS[state.index];
   el.nowTitle.textContent = s.title;
   el.nowMeta.textContent = s.artist + ' · ' + s.genre + ' · ' + (s.isFile && !s.ready ? '读取中…' : fmtTime(s.duration));
-  el.nowSource.textContent = s.isFile ? '本地音乐' : '现场合成';
+  el.nowSource.textContent = s.isCloud ? '云端曲目' : (s.isFile ? '本地音乐' : '现场合成');
   var line = lyricAt(s, state.pos);
   lastLyric = line;
   el.nowLyric.textContent = line;
@@ -1594,6 +1650,7 @@ function init(){
   bindMediaSession();
   syncPlayerUI();
   drawViz();
+  loadCloudTracks();
 }
 
 init();
